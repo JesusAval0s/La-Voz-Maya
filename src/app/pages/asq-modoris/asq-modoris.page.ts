@@ -429,7 +429,8 @@ export class AsqModorisPage implements OnInit, OnDestroy {
         await this.storageService.guardarAudioLocal(
           encuestaId,
           'asq_p4_1_como_lo_hizo',
-          this.audiosBlob['p4_1']
+          this.audiosBlob['p4_1'],
+          'asq_modoris'
         );
       }
 
@@ -437,7 +438,8 @@ export class AsqModorisPage implements OnInit, OnDestroy {
         await this.storageService.guardarAudioLocal(
           encuestaId,
           'asq_p4_2_cuando_ocurrio',
-          this.audiosBlob['p4_2']
+          this.audiosBlob['p4_2'],
+          'asq_modoris'
         );
       }
 
@@ -445,7 +447,8 @@ export class AsqModorisPage implements OnInit, OnDestroy {
         await this.storageService.guardarAudioLocal(
           encuestaId,
           'asq_p5_1_describa_pensamientos',
-          this.audiosBlob['p5_1']
+          this.audiosBlob['p5_1'],
+          'asq_modoris'
         );
       }
 

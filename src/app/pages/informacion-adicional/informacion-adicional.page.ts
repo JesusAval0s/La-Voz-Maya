@@ -588,7 +588,8 @@ export class InformacionAdicionalPage implements OnInit, OnDestroy {
         await this.storageService.guardarAudioLocal(
           encuestaId,
           'p2_enfermedad_otro',
-          this.audiosBlob['p2']
+          this.audiosBlob['p2'],
+          'informacion_adicional'
         );
       }
 
@@ -597,7 +598,8 @@ export class InformacionAdicionalPage implements OnInit, OnDestroy {
         await this.storageService.guardarAudioLocal(
           encuestaId,
           'p5_violencia_otra',
-          this.audiosBlob['p5']
+          this.audiosBlob['p5'],
+          'informacion_adicional'
         );
       }
 
