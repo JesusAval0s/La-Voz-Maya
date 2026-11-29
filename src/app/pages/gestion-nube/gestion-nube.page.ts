@@ -1,7 +1,7 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
+import { Component, OnInit, OnDestroy, ChangeDetectorRef, NgZone } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, NavigationEnd } from '@angular/router';
-import { IonContent, AlertController } from '@ionic/angular';
+import { IonContent } from '@ionic/angular';
 import { Subscription } from 'rxjs';
 import { filter } from 'rxjs/operators';
 import { SqliteStorageService, CuestionarioRegistro } from '../../core/services/sqlite-storage.service';
@@ -16,18 +16,28 @@ import { SqliteStorageService, CuestionarioRegistro } from '../../core/services/
 export class GestionNubePage implements OnInit, OnDestroy {
   public cuestionarios: CuestionarioRegistro[] = [];
   private routerSub?: Subscription;
+  private sincronizandoEnCurso = false;
+
+  // Estado del modal personalizado tipo Glassmorphism
+  public modalConfirmacion = {
+    visible: false,
+    tipo: 'sincronizado' as 'no-sincronizado' | 'sincronizado' | 'todos-sincronizados',
+    titulo: '',
+    mensaje: '',
+    textoBoton: 'Eliminar',
+    accion: async () => {},
+  };
 
   constructor(
     private router: Router,
     private storageService: SqliteStorageService,
-    private alertCtrl: AlertController,
-    private cdr: ChangeDetectorRef
+    private cdr: ChangeDetectorRef,
+    private ngZone: NgZone
   ) {}
 
   async ngOnInit() {
     await this.cargarRegistros();
 
-    // Escucha cada navegación hacia esta ruta, incluso si la página estaba en caché
     this.routerSub = this.router.events
       .pipe(filter((event) => event instanceof NavigationEnd))
       .subscribe(async () => {
@@ -37,15 +47,33 @@ export class GestionNubePage implements OnInit, OnDestroy {
       });
   }
 
+  async ionViewWillEnter() {
+    await this.cargarRegistros();
+  }
+
+  async ionViewDidEnter() {
+    await this.cargarRegistros();
+  }
+
   ngOnDestroy() {
     this.routerSub?.unsubscribe();
   }
 
+  private actualizarVista(lista: CuestionarioRegistro[]) {
+    this.ngZone.run(() => {
+      this.cuestionarios = [...lista];
+      this.cdr.detectChanges();
+    });
+  }
+
   public async cargarRegistros() {
-    // Pequeña pausa de 150ms para asegurar que cualquier saveToStore() previo haya finalizado
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    this.cuestionarios = await this.storageService.obtenerCuestionariosLocales();
-    this.cdr.detectChanges();
+    const registrosIniciales = await this.storageService.obtenerCuestionariosLocales();
+    this.actualizarVista(registrosIniciales);
+
+    // Segunda lectura de respaldo por si SQLite aún estaba cerrando una escritura previa
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const registrosConfirmados = await this.storageService.obtenerCuestionariosLocales();
+    this.actualizarVista(registrosConfirmados);
   }
 
   public hayPendientes(): boolean {
@@ -58,92 +86,154 @@ export class GestionNubePage implements OnInit, OnDestroy {
     return this.cuestionarios.some((c) => c.estadoSincronizacion === 'sincronizado');
   }
 
-  // Acción del botón superior "Sincronizar todo"
+  // Acción del botón circular verde "Sincronizar todo"
   public async sincronizarTodo() {
+    if (this.sincronizandoEnCurso) return;
+
     const pendientes = this.cuestionarios.filter(
       (item) => item.estadoSincronizacion === 'local' || item.estadoSincronizacion === 'error'
     );
 
     if (pendientes.length === 0) return;
 
-    for (const item of pendientes) {
-      await this.sincronizarItem(item);
+    this.sincronizandoEnCurso = true;
+    try {
+      for (const item of pendientes) {
+        await this.sincronizarItem(item);
+      }
+    } finally {
+      this.sincronizandoEnCurso = false;
+      await this.cargarRegistros();
     }
   }
 
-  // Sincronizar un elemento individual
+  // Sincronizar un elemento individual y detener animación al terminar
   public async sincronizarItem(item: CuestionarioRegistro) {
     if (item.estadoSincronizacion === 'sincronizado' || item.estadoSincronizacion === 'subiendo') {
       return;
     }
 
+    // 1. Mostrar animación "Subiendo a nube" al instante
+    this.ngZone.run(() => {
+      this.cuestionarios = this.cuestionarios.map((c) =>
+        c.id === item.id ? { ...c, estadoSincronizacion: 'subiendo' } : c
+      );
+      this.cdr.detectChanges();
+    });
+
     await this.storageService.actualizarEstado(item.id, 'subiendo');
-    await this.cargarRegistros();
 
     try {
       await this.storageService.sincronizarEncuestaCompleta(item.id);
+
+      // 2. Si no lanzó error, cambiar visualmente a "Sincronizado" de inmediato
+      this.ngZone.run(() => {
+        this.cuestionarios = this.cuestionarios.map((c) =>
+          c.id === item.id ? { ...c, estadoSincronizacion: 'sincronizado' } : c
+        );
+        this.cdr.detectChanges();
+      });
     } catch (error) {
       console.error(`Error al sincronizar folio ${item.id}:`, error);
       await this.storageService.actualizarEstado(item.id, 'error');
+
+      this.ngZone.run(() => {
+        this.cuestionarios = this.cuestionarios.map((c) =>
+          c.id === item.id ? { ...c, estadoSincronizacion: 'error' } : c
+        );
+        this.cdr.detectChanges();
+      });
     } finally {
-      await this.cargarRegistros();
+      // 3. Reconfirmar con la base de datos tras dar tiempo a saveToStore()
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const actualizados = await this.storageService.obtenerCuestionariosLocales();
+      this.actualizarVista(actualizados);
     }
   }
 
   public async sincronizarTodos() {
-    const pendientes = this.cuestionarios.filter(
-      (c) => c.estadoSincronizacion === 'local' || c.estadoSincronizacion === 'error'
-    );
+    await this.sincronizarTodo();
+  }
 
-    for (const item of pendientes) {
-      await this.sincronizarItem(item);
+  // Acción del botón circular rojo "Eliminar sincronizados"
+  public eliminarSincronizados() {
+    this.modalConfirmacion = {
+      visible: true,
+      tipo: 'todos-sincronizados',
+      titulo: '¿Limpiar cuestionarios sincronizados?',
+      mensaje:
+        'Se borrarán del dispositivo <b>todos los cuestionarios ya respaldados</b> para liberar espacio. Tus datos en la nube seguirán seguros.',
+      textoBoton: 'Limpiar todo',
+      accion: async () => {
+        await this.storageService.eliminarCuestionariosSincronizados();
+
+        // Quitar de la vista al primer clic
+        this.ngZone.run(() => {
+          this.cuestionarios = this.cuestionarios.filter(
+            (c) => c.estadoSincronizacion !== 'sincronizado'
+          );
+          this.cdr.detectChanges();
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const restantes = await this.storageService.obtenerCuestionariosLocales();
+        this.actualizarVista(restantes);
+      },
+    };
+  }
+
+  // Eliminar un cuestionario individual (sincronizado o pendiente)
+  public eliminarItem(item: CuestionarioRegistro) {
+    const folioLimpio = (item.folio || item.id).toString().replace('FOLIO_', '');
+
+    if (item.estadoSincronizacion === 'sincronizado') {
+      this.modalConfirmacion = {
+        visible: true,
+        tipo: 'sincronizado',
+        titulo: '¿Eliminar copia local?',
+        mensaje: `El folio <b>${folioLimpio}</b> ya está respaldado en la nube. Se eliminará únicamente de este teléfono.`,
+        textoBoton: 'Eliminar',
+        accion: async () => {
+          await this.ejecutarBorradoIndividual(item.id);
+        },
+      };
+    } else {
+      this.modalConfirmacion = {
+        visible: true,
+        tipo: 'no-sincronizado',
+        titulo: '¿Eliminar cuestionario sin sincronizar?',
+        mensaje: `El folio <b>${folioLimpio}</b> y sus audios <b>aún no se han subido a la nube</b>. Si lo eliminas, se perderán permanentemente.`,
+        textoBoton: 'Sí, eliminar',
+        accion: async () => {
+          await this.ejecutarBorradoIndividual(item.id);
+        },
+      };
     }
   }
 
-  // Acción del botón superior "Eliminar sincronizados"
-  public async eliminarSincronizados() {
-    const alert = await this.alertCtrl.create({
-      header: 'Eliminar sincronizados',
-      message: '¿Deseas borrar del dispositivo todos los cuestionarios que ya fueron subidos a la nube?',
-      buttons: [
-        { text: 'Cancelar', role: 'cancel' },
-        {
-          text: 'Eliminar',
-          role: 'destructive',
-          handler: async () => {
-            await this.storageService.eliminarCuestionariosSincronizados();
-            await this.cargarRegistros();
-          },
-        },
-      ],
+  private async ejecutarBorradoIndividual(id: string) {
+    await this.storageService.eliminarCuestionarioPorId(id);
+
+    // Quitar de la tarjeta visual al primer clic
+    this.ngZone.run(() => {
+      this.cuestionarios = this.cuestionarios.filter((c) => c.id !== id);
+      this.cdr.detectChanges();
     });
-    await alert.present();
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const restantes = await this.storageService.obtenerCuestionariosLocales();
+    this.actualizarVista(restantes);
   }
 
-  // Eliminar un cuestionario individual
-  public async eliminarItem(item: CuestionarioRegistro) {
-    const folioLimpio = (item.folio || item.id).toString().replace('FOLIO_', '');
-    const advertencia =
-      item.estadoSincronizacion === 'sincronizado'
-        ? `¿Eliminar el Folio ${folioLimpio} del dispositivo? (Ya está respaldado en la nube).`
-        : ` El Folio ${folioLimpio} AÚN NO se ha sincronizado. Si lo eliminas se perderán sus respuestas y audios.`;
+  public cerrarModal() {
+    this.modalConfirmacion.visible = false;
+    this.cdr.detectChanges();
+  }
 
-    const alert = await this.alertCtrl.create({
-      header: 'Confirmar eliminación',
-      message: advertencia,
-      buttons: [
-        { text: 'Cancelar', role: 'cancel' },
-        {
-          text: 'Eliminar',
-          role: 'destructive',
-          handler: async () => {
-            await this.storageService.eliminarCuestionarioPorId(item.id);
-            await this.cargarRegistros();
-          },
-        },
-      ],
-    });
-    await alert.present();
+  public async confirmarAccionModal() {
+    this.modalConfirmacion.visible = false;
+    this.cdr.detectChanges();
+    await this.modalConfirmacion.accion();
   }
 
   public irAInicio() {
